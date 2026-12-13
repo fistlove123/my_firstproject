@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>AI 五子棋 - </title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f0f2f5;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+        h2 { color: #333; margin-bottom: 5px; }
+        #status { font-size: 16px; color: #666; margin-bottom: 15px; height: 24px; font-weight: bold; }
+        .container {
+            display: flex;
+            gap: 20px;
+            background: #fff;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+        canvas {
+            background-color: #DEB887;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+        }
+        .sidebar {
+            width: 240px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        textarea {
+            flex: 1;
+            resize: none;
+            font-family: monospace;
+            font-size: 11px;
+            padding: 8px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            background: #fafafa;
+        }
+        button {
+            padding: 10px;
+            background-color: #1890ff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        button:hover { background-color: #40a9ff; }
+    </style>
+</head>
+<body>
+
+    <h2>AI 对战五子棋 (15x15)</h2>
+    <div id="status">请黑棋（您）落子</div>
+
+    <div class="container">
+        <canvas id="board" width="600" height="600"></canvas>
+        <div class="sidebar">
+            <label><strong>API 通信日志:</strong></label>
+            <textarea id="log" readonly placeholder="等待请求发送..."></textarea>
+            <button onclick="resetGame()">重新开始</button>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('board');
+    const ctx = canvas.getContext('2d');
+    const logArea = document.getElementById('log');
+    const statusDiv = document.getElementById('status');
+
+    const BOARD_SIZE = 15;
+    const GRID_SIZE = canvas.width / (BOARD_SIZE + 1);
+    
+    // 0: 空, 1: 黑(玩家), 2: 白(AI)
+    let boardState = Array(BOARD_SIZE).fill(0).map(() => Array(BOARD_SIZE).fill(0));
+    let isPlayerTurn = true;
+    let gameOver = false;
+
+    // 字母坐标映射 A-O
+    const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O'];
+
+    // 你指定的 API 配置
+    const API_URL = "http://66.154.119.152:8000/api/chat";
+    const MODEL_NAME = "gemini-3.5-flash-lite";
+
+    function drawBoard() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1;
+
+        for (let i = 0; i < BOARD_SIZE; i++) {
+            let pos = GRID_SIZE * (i + 1);
+            ctx.beginPath();
+            ctx.moveTo(GRID_SIZE, pos);
+            ctx.lineTo(canvas.width - GRID_SIZE, pos);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(pos, GRID_SIZE);
+            ctx.lineTo(pos, canvas.height - GRID_SIZE);
+            ctx.stroke();
+        }
+
+        const stars = [3, 7, 11];
+        stars.forEach(x => {
+            stars.forEach(y => {
+                ctx.beginPath();
+                ctx.arc(GRID_SIZE * (x + 1), GRID_SIZE * (y + 1), 3, 0, Math.PI * 2);
+                ctx.fillStyle = '#000';
+                ctx.fill();
+            });
+        });
+
+        ctx.fillStyle = '#666';
+        ctx.font = '12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < BOARD_SIZE; i++) {
+            ctx.fillText(cols[i], GRID_SIZE * (i + 1), GRID_SIZE / 2);
+            ctx.fillText(cols[i], GRID_SIZE * (i + 1), canvas.height - GRID_SIZE / 2);
+            ctx.fillText(BOARD_SIZE - i, GRID_SIZE / 2, GRID_SIZE * (i + 1));
+            ctx.fillText(BOARD_SIZE - i, canvas.width - GRID_SIZE / 2, GRID_SIZE * (i + 1));
+        }
+
+        for (let r = 0; r < BOARD_SIZE; r++) {
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                if (boardState[r][c] !== 0) {
+                    drawPiece(c, r, boardState[r][c] === 1);
+                }
+            }
+        }
+    }
+
+    function drawPiece(c, r, isBlack) {
+        let x = GRID_SIZE * (c + 1);
+        let y = GRID_SIZE * (r + 1);
+        ctx.beginPath();
+        ctx.arc(x, y, GRID_SIZE * 0.4, 0, Math.PI * 2);
+        let gradient = ctx.createRadialGradient(x - 2, y - 2, 2, x, y, GRID_SIZE * 0.4);
+        if (isBlack) {
+            gradient.addColorStop(0, '#666');
+            gradient.addColorStop(1, '#000');
+        } else {
+            gradient.addColorStop(0, '#fff');
+            gradient.addColorStop(1, '#ccc');
+        }
+        ctx.fillStyle = gradient;
+        ctx.fill();
+        ctx.strokeStyle = isBlack ? '#000' : '#999';
+        ctx.stroke();
+    }
+
+    canvas.addEventListener('click', function(e) {
+        if (!isPlayerTurn || gameOver) return;
+
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+
+        const c = Math.round(x / GRID_SIZE) - 1;
+        const r = Math.round(y / GRID_SIZE) - 1;
+
+        if (c >= 0 && c < BOARD_SIZE && r >= 0 && r < BOARD_SIZE) {
+            if (boardState[r][c] === 0) {
+                makeMove(c, r, 1); // 玩家落黑子
+                
+                if (!gameOver) {
+                    isPlayerTurn = false;
+                    statusDiv.innerText = "AI 正在思考...";
+                    callGoogleAIModel();
+                }
+            }
+        }
+    });
+
+    function makeMove(c, r, player) {
+        boardState[r][c] = player;
+        drawBoard();
+        
+        let coordStr = `${cols[c]}${BOARD_SIZE - r}`;
+        logArea.value += `[落子] ${player === 1 ? '玩家(黑)' : 'AI(白)'} -> ${coordStr}\n`;
+        logArea.scrollTop = logArea.scrollHeight;
+
+        if (checkWin(c, r, player)) {
+            gameOver = true;
+            statusDiv.innerText = player === 1 ? "游戏结束：恭喜你赢了！" : "游戏结束：AI 获胜！";
+        }
+    }
+
+    // 核心：收集全盘棋子并兼容 SSE 流式返回
+    async function callGoogleAIModel() {
+        let blackMoves = [];
+        let whiteMoves = [];
+
+        for (let r = 0; r < BOARD_SIZE; r++) {
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                let coordStr = `${cols[c]}${BOARD_SIZE - r}`;
+                if (boardState[r][c] === 1) {
+                    blackMoves.push(coordStr);
+                } else if (boardState[r][c] === 2) {
+                    whiteMoves.push(coordStr);
+                }
+            }
+        }
+
+        const promptText = JSON.stringify({
+            instruction: "你是一个五子棋AI大师。棋盘大小为15x15，列A-O，行1-15。请根据当前全盘棋子位置，作为白棋（AI）计算并【只返回】下一步的落子坐标（例如：H8），不要包含任何多余文字。",
+            black_pieces: blackMoves,
+            white_pieces: whiteMoves,
+            next_turn: "white"
+        });
+
+        const payload = {
+            model: MODEL_NAME,
+            systemInstruction: "你是一个专业的五子棋 AI，只输出坐标，格式如 H8。",
+            contents: [
+                {
+                    role: "user",
+                    parts: [{ text: promptText }]
+                }
+            ],
+            temperature: 0.2,
+            webSearch: false
+        };
+
+        logArea.value += `--> 发送流式请求到 API...\n`;
+
+        try {
+            const response = await fetch(API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                const errorBody = await response.text();
+                throw new Error(`HTTP ${response.status}: ${errorBody}`);
+            }
+
+            const rawText = await response.text();
+            let aiResponseText = "";
+
+            const lines = rawText.split('\n');
+            for (let line of lines) {
+                line = line.trim();
+                if (line.startsWith('data:')) {
+                    const jsonStr = line.replace('data:', '').trim();
+                    if (jsonStr === '[DONE]') continue;
+                    try {
+                        const chunk = JSON.parse(jsonStr);
+                        if (chunk.candidates && chunk.candidates[0] && chunk.candidates[0].content) {
+                            let partText = chunk.candidates[0].content.parts[0].text;
+                            if (partText) aiResponseText += partText;
+                        } else if (chunk.text) {
+                            aiResponseText += chunk.text;
+                        }
+                    } catch (e) {
+                        // 忽略解析失败的行
+                    }
+                }
+            }
+
+            if (!aiResponseText) {
+                aiResponseText = rawText;
+            }
+
+            aiResponseText = aiResponseText.trim();
+            logArea.value += `<-- 收到 AI 响应: ${aiResponseText}\n`;
+
+            let match = aiResponseText.match(/[A-Oa-o](?:1[0-5]|[1-9])/);
+            if (!match) {
+                throw new Error(`无法从响应中解析出有效坐标: ${aiResponseText}`);
+            }
+
+            let aiCoord = match[0].toUpperCase();
+            let aiC = cols.indexOf(aiCoord[0]);
+            let aiR = BOARD_SIZE - parseInt(aiCoord.slice(1));
+
+            if (aiC >= 0 && aiC < BOARD_SIZE && aiR >= 0 && aiR < BOARD_SIZE && boardState[aiR][aiC] === 0) {
+                makeMove(aiC, aiR, 2);
+                if (!gameOver) {
+                    isPlayerTurn = true;
+                    statusDiv.innerText = "请黑棋（您）落子";
+                }
+            } else {
+                throw new Error(`AI 返回了已被占用的坐标或越界坐标: ${aiCoord}`);
+            }
+
+        } catch (error) {
+            logArea.value += `[错误] ${error.message}\n`;
+            statusDiv.innerText = "通信异常，请查看日志";
+            isPlayerTurn = true;
+        }
+    }
+
+    function checkWin(c, r, player) {
+        const directions = [
+            {dx: 1, dy: 0},  // 横
+            {dx: 0, dy: 1},  // 竖
+            {dx: 1, dy: 1},  // 右斜
+            {dx: 1, dy: -1}  // 左斜
+        ];
+
+        for (let dir of directions) {
+            let count = 1;
+            count += countDir(c, r, dir.dx, dir.dy, player);
+            count += countDir(c, r, -dir.dx, -dir.dy, player);
+            if (count >= 5) return true;
+        }
+        return false;
+    }
+
+    function countDir(c, r, dx, dy, player) {
+        let count = 0;
+        let x = c + dx;
+        let y = r + dy;
+        while (x >= 0 && x < BOARD_SIZE && y >= 0 && y < BOARD_SIZE && boardState[y][x] === player) {
+            count++;
+            x += dx;
+            y += dy;
+        }
+        return count;
+    }
+
+    function resetGame() {
+        boardState = Array(BOARD_SIZE).fill(0).map(() => Array(BOARD_SIZE).fill(0));
+        isPlayerTurn = true;
+        gameOver = false;
+        logArea.value = "=== 游戏重置 ===\n";
+        statusDiv.innerText = "请黑棋（您）落子";
+        drawBoard();
+    }
+
+    // 初始化渲染棋盘
+    drawBoard();
+</script>
+
+</body>
+</html>
